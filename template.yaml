@@ -1,0 +1,390 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Resume Match - compare a resume PDF with a job posting using Amazon Bedrock, Step Functions and Lambda.
+
+Parameters:
+  InferenceProfileId:
+    Type: String
+    Default: us.anthropic.claude-haiku-4-5-20251001-v1:0
+    Description: >-
+      Bedrock inference profile to call. Claude Haiku 4.5 requires a geo or global profile id
+      (not the bare model id). us.* keeps processing in US regions (plus ca-central-1 when deployed there);
+      global.* can route to any commercial region.
+  FoundationModelId:
+    Type: String
+    Default: anthropic.claude-haiku-4-5-20251001-v1:0
+    Description: The model behind the inference profile (used to scope IAM permissions).
+  DailyAnalysisLimit:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    Description: Maximum analyses per day for the whole deployment (cost guard for a public demo).
+  PerIpDailyLimit:
+    Type: Number
+    Default: 5
+    MinValue: 1
+  LocalDevOrigin:
+    Type: String
+    Default: ""
+    Description: Optional extra CORS origin for local front-end development, e.g. http://localhost:8000
+
+Conditions:
+  HasLocalDevOrigin: !Not [!Equals [!Ref LocalDevOrigin, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    CodeUri: src/
+    MemorySize: 512
+    Timeout: 30
+    Tracing: Active
+    LoggingConfig: { LogFormat: JSON }
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Table
+        MODEL_ID: !Ref InferenceProfileId
+
+Resources:
+  # ------------------------------------------------------------------ storage
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: pk, AttributeType: S }]
+      KeySchema: [{ AttributeName: pk, KeyType: HASH }]
+      TimeToLiveSpecification: { AttributeName: ttl, Enabled: true }
+      SSESpecification: { SSEEnabled: true }
+
+  UploadsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }]
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      NotificationConfiguration:
+        EventBridgeConfiguration: { EventBridgeEnabled: true }
+      LifecycleConfiguration:
+        Rules:
+          # Safety net: resumes are deleted right after analysis; anything left over is removed after 1 day.
+          - { Id: expire-uploads, Status: Enabled, Prefix: uploads/, ExpirationInDays: 1 }
+          - { Id: abort-multipart, Status: Enabled, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 } }
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [POST]
+            AllowedOrigins: !If
+              - HasLocalDevOrigin
+              - [!Sub "https://${SiteDistribution.DomainName}", !Ref LocalDevOrigin]
+              - [!Sub "https://${SiteDistribution.DomainName}"]
+            AllowedHeaders: ["*"]
+            MaxAge: 600
+
+  UploadsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref UploadsBucket
+      PolicyDocument:
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt UploadsBucket.Arn, !Sub "${UploadsBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  # ------------------------------------------------------------------ website (S3 + CloudFront, private bucket)
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }]
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+
+  SiteOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-site-oac
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  SiteDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt SiteOAC.Id
+            S3OriginConfig: { OriginAccessIdentity: "" }
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6   # AWS managed "CachingOptimized"
+          ResponseHeadersPolicyId: !Ref SiteSecurityHeaders
+
+  SiteSecurityHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub ${AWS::StackName}-security-headers
+        SecurityHeadersConfig:
+          ContentTypeOptions: { Override: true }
+          FrameOptions: { FrameOption: DENY, Override: true }
+          ReferrerPolicy: { ReferrerPolicy: strict-origin-when-cross-origin, Override: true }
+          StrictTransportSecurity: { AccessControlMaxAgeSec: 31536000, IncludeSubdomains: true, Override: true }
+          ContentSecurityPolicy:
+            Override: true
+            # Hostname patterns (not exact resource names) avoid a dependency cycle: the API and upload
+            # bucket CORS rules reference this distribution's domain.
+            ContentSecurityPolicy: !Sub >-
+              default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+              connect-src 'self' https://*.execute-api.${AWS::Region}.${AWS::URLSuffix}
+              https://*.s3.${AWS::Region}.${AWS::URLSuffix};
+              frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Statement:
+          - Sid: AllowCloudFrontOAC
+            Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub "${SiteBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                "AWS:SourceArn": !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}"
+
+  # ------------------------------------------------------------------ API
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      # Polling (GET) is cheap and frequent; creating an analysis (POST) costs Bedrock tokens.
+      DefaultRouteSettings: { ThrottlingBurstLimit: 40, ThrottlingRateLimit: 20 }
+      RouteSettings:
+        "POST /analyses": { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 2 }
+      CorsConfiguration:
+        AllowOrigins: !If
+          - HasLocalDevOrigin
+          - [!Sub "https://${SiteDistribution.DomainName}", !Ref LocalDevOrigin]
+          - [!Sub "https://${SiteDistribution.DomainName}"]
+        AllowMethods: [GET, POST]
+        AllowHeaders: [content-type]
+        MaxAge: 600
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.api.handler
+      Environment:
+        Variables:
+          UPLOADS_BUCKET: !Ref UploadsBucket
+          DAILY_ANALYSIS_LIMIT: !Ref DailyAnalysisLimit
+          PER_IP_DAILY_LIMIT: !Ref PerIpDailyLimit
+          IP_HASH_SALT: !Select [2, !Split ["/", !Ref AWS::StackId]]
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow   # the presigned POST is signed with this role, so it needs PutObject
+              Action: s3:PutObject
+              Resource: !Sub "${UploadsBucket.Arn}/uploads/*"
+      Events:
+        Create:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Path: /analyses, Method: POST }
+        Get:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /analyses/{id}
+            Method: GET
+
+  # ------------------------------------------------------------------ workflow functions
+  BedrockInvokePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Invoke one Bedrock model through one inference profile (geo or global).
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: InferenceProfile
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource: !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${InferenceProfileId}
+          - Sid: ModelInDestinationRegions
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource: !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/${FoundationModelId}
+            Condition:
+              StringLike:
+                bedrock:InferenceProfileArn: !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${InferenceProfileId}
+          - Sid: GlobalProfileModel   # only used by global.* profiles
+            Effect: Allow
+            Action: bedrock:InvokeModel
+            Resource: !Sub arn:${AWS::Partition}:bedrock:::foundation-model/${FoundationModelId}
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: unspecified
+                bedrock:InferenceProfileArn: !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${InferenceProfileId}
+
+  StartFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.steps.start
+      Timeout: 30
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: [s3:GetObject, s3:DeleteObject]
+              Resource: !Sub "${UploadsBucket.Arn}/uploads/*"
+
+  RequirementsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.steps.requirements
+      Timeout: 300   # first call with a new schema can take ~90 s while Bedrock compiles it
+      Policies: [!Ref BedrockInvokePolicy]
+
+  AssessFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.steps.assess
+      Timeout: 300
+      Policies: [!Ref BedrockInvokePolicy]
+
+  ScoreFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.steps.score
+      Timeout: 10
+
+  SuggestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.steps.suggest
+      Timeout: 300
+      Policies: [!Ref BedrockInvokePolicy]
+
+  FinalizeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.steps.finalize
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: s3:DeleteObject
+              Resource: !Sub "${UploadsBucket.Arn}/uploads/*"
+
+  FailFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: handlers.steps.fail
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref Table }
+        - Statement:
+            - Effect: Allow
+              Action: s3:DeleteObject
+              Resource: !Sub "${UploadsBucket.Arn}/uploads/*"
+
+  # ------------------------------------------------------------------ orchestration
+  WorkflowLogs:
+    Type: AWS::Logs::LogGroup
+    Properties: { RetentionInDays: 14 }
+
+  AnalysisWorkflow:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: STANDARD
+      DefinitionUri: statemachine/analysis.asl.json
+      DefinitionSubstitutions:
+        StartFunctionArn: !GetAtt StartFunction.Arn
+        RequirementsFunctionArn: !GetAtt RequirementsFunction.Arn
+        AssessFunctionArn: !GetAtt AssessFunction.Arn
+        ScoreFunctionArn: !GetAtt ScoreFunction.Arn
+        SuggestFunctionArn: !GetAtt SuggestFunction.Arn
+        FinalizeFunctionArn: !GetAtt FinalizeFunction.Arn
+        FailFunctionArn: !GetAtt FailFunction.Arn
+      Tracing: { Enabled: true }
+      Logging:
+        Level: ERROR
+        IncludeExecutionData: false   # execution data contains resume text; keep it out of logs
+        Destinations: [{ CloudWatchLogsLogGroup: { LogGroupArn: !GetAtt WorkflowLogs.Arn } }]
+      Policies:
+        - LambdaInvokePolicy: { FunctionName: !Ref StartFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref RequirementsFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref AssessFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref ScoreFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref SuggestFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref FinalizeFunction }
+        - LambdaInvokePolicy: { FunctionName: !Ref FailFunction }
+        - Statement:
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: "*"
+      Events:
+        ResumeUploaded:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [aws.s3]
+              detail-type: [Object Created]
+              detail:
+                bucket: { name: [!Ref UploadsBucket] }
+                object: { key: [{ prefix: uploads/ }] }
+
+  SystemFailuresAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Analyses failing for system reasons (bad user input is not counted)
+      Namespace: AWS/States
+      MetricName: ExecutionsFailed
+      Dimensions: [{ Name: StateMachineArn, Value: !Ref AnalysisWorkflow }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  SiteUrl:
+    Value: !Sub https://${SiteDistribution.DomainName}
+  ApiUrl:
+    Value: !Sub https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}
+  SiteBucketName:
+    Value: !Ref SiteBucket
+  DistributionId:
+    Value: !Ref SiteDistribution
+  StateMachineArn:
+    Value: !Ref AnalysisWorkflow
+  TableName:
+    Value: !Ref Table

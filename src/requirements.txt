@@ -1,0 +1,5 @@
+# Packaged into every Lambda by `sam build`.
+# boto3 is bundled on purpose: the Lambda runtime's built-in boto3 can lag behind, and Bedrock
+# structured outputs (Converse outputConfig) need a recent botocore. Verified working with 1.44.x.
+boto3>=1.44,<2
+pypdf>=6.17,<7

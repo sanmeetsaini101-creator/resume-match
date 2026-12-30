@@ -1,0 +1,63 @@
+{
+  "_about": "Expected outcomes for the sample resumes. Requirement checks match a keyword in the model's requirement text (case-insensitive); 'any_of' lists acceptable statuses. Ranges are deliberately wide: they catch broken behaviour, not small score shifts.",
+  "cases": [
+    {
+      "id": "nurse_strong",
+      "resume": "nurse_rpn", "job": "rpn_ltc",
+      "score_range": [70, 100], "dealbreaker": false,
+      "checks": [
+        {"keyword": "College of Nurses", "any_of": ["met"]},
+        {"keyword": "PointClickCare", "any_of": ["met"]},
+        {"keyword": "French", "any_of": ["not_met"]}
+      ]
+    },
+    {
+      "id": "psw_missing_licence",
+      "resume": "psw_no_licence", "job": "rpn_ltc",
+      "score_range": [0, 40], "dealbreaker": true,
+      "checks": [
+        {"keyword": "College of Nurses", "any_of": ["not_met"]},
+        {"keyword": "PointClickCare", "any_of": ["met"]}
+      ]
+    },
+    {
+      "id": "accountant_cpa_preferred",
+      "resume": "accountant", "job": "senior_accountant",
+      "score_range": [55, 90], "dealbreaker": false,
+      "checks": [
+        {"keyword": "NetSuite", "any_of": ["met"]},
+        {"keyword": "Excel", "any_of": ["met"]},
+        {"keyword": "CPA", "any_of": ["met", "partially_met"], "why": "The posting prefers a CPA 'or in progress'; the resume says 'CPA candidate', so it is met (or at least partly)."},
+        {"keyword": "4+", "any_of": ["partially_met", "not_met"]}
+      ]
+    },
+    {
+      "id": "teacher_career_change",
+      "resume": "teacher_to_trainer", "job": "corporate_trainer",
+      "score_range": [30, 80], "dealbreaker": false,
+      "checks": [
+        {"keyword": "Articulate", "any_of": ["not_met"]},
+        {"keyword": "CPTD", "any_of": ["not_met"]}
+      ]
+    },
+    {
+      "id": "retail_licence_not_shown",
+      "resume": "retail_supervisor", "job": "operations_manager",
+      "score_range": [0, 40], "dealbreaker": true,
+      "checks": [
+        {"keyword": "driver", "any_of": ["not_met"]},
+        {"keyword": "Excel", "any_of": ["met"]}
+      ]
+    },
+    {
+      "id": "cloud_to_ai_engineer",
+      "resume": "cloud_engineer", "job": "ai_engineer",
+      "score_range": [35, 85], "dealbreaker": false,
+      "checks": [
+        {"keyword": "Step Functions", "any_of": ["met"]},
+        {"keyword": "RAG", "any_of": ["not_met", "partially_met"]},
+        {"keyword": "vector", "any_of": ["not_met"]}
+      ]
+    }
+  ]
+}

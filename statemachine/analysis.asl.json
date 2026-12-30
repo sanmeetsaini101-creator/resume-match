@@ -1,0 +1,145 @@
+{
+  "Comment": "Resume upload -> extract job requirements -> assess resume (verified evidence) -> score in code -> suggestions -> save",
+  "TimeoutSeconds": 1200,
+  "StartAt": "LoadInputs",
+  "States": {
+    "LoadInputs": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "${StartFunctionArn}", "Payload.$": "$" },
+      "OutputPath": "$.Payload",
+      "Retry": [
+        { "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2, "JitterStrategy": "FULL" }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "Failed" }],
+      "Next": "Route"
+    },
+    "Route": {
+      "Type": "Choice",
+      "Choices": [
+        { "Variable": "$.skip", "BooleanEquals": true, "Next": "Skipped" },
+        { "Variable": "$.done", "BooleanEquals": true, "Next": "ServedFromCache" },
+        { "Variable": "$.input_error", "IsNull": false, "Next": "MarkFailed" }
+      ],
+      "Default": "ExtractRequirements"
+    },
+    "Skipped": { "Type": "Succeed" },
+    "ServedFromCache": { "Type": "Succeed" },
+    "ExtractRequirements": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "${RequirementsFunctionArn}", "Payload": { "job_text.$": "$.job_text" } },
+      "ResultSelector": { "step1.$": "$.Payload.step1", "usage.$": "$.Payload.usage" },
+      "ResultPath": "$.req_out",
+      "TimeoutSeconds": 330,
+      "Retry": [
+        { "ErrorEquals": ["RetryableModelError"], "IntervalSeconds": 15, "MaxAttempts": 5, "BackoffRate": 2, "MaxDelaySeconds": 120, "JitterStrategy": "FULL" },
+        { "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2, "JitterStrategy": "FULL" }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "MarkFailed" }],
+      "Next": "AssessResume"
+    },
+    "AssessResume": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${AssessFunctionArn}",
+        "Payload": { "resume_text.$": "$.resume_text", "requirements.$": "$.req_out.step1.requirements" }
+      },
+      "ResultSelector": { "assessments.$": "$.Payload.assessments", "usage.$": "$.Payload.usage" },
+      "ResultPath": "$.assess_out",
+      "TimeoutSeconds": 330,
+      "Retry": [
+        { "ErrorEquals": ["RetryableModelError"], "IntervalSeconds": 15, "MaxAttempts": 5, "BackoffRate": 2, "MaxDelaySeconds": 120, "JitterStrategy": "FULL" },
+        { "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2, "JitterStrategy": "FULL" }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "MarkFailed" }],
+      "Next": "ScoreInCode"
+    },
+    "ScoreInCode": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${ScoreFunctionArn}",
+        "Payload": { "requirements.$": "$.req_out.step1.requirements", "assessments.$": "$.assess_out.assessments" }
+      },
+      "ResultSelector": { "requirements.$": "$.Payload.requirements", "score.$": "$.Payload.score" },
+      "ResultPath": "$.score_out",
+      "Retry": [
+        { "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2, "JitterStrategy": "FULL" }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "MarkFailed" }],
+      "Next": "WriteSuggestions"
+    },
+    "WriteSuggestions": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${SuggestFunctionArn}",
+        "Payload": {
+          "resume_text.$": "$.resume_text",
+          "job.$": "$.req_out.step1.job",
+          "requirements.$": "$.score_out.requirements"
+        }
+      },
+      "ResultSelector": { "step4.$": "$.Payload.step4", "usage.$": "$.Payload.usage" },
+      "ResultPath": "$.suggest_out",
+      "TimeoutSeconds": 330,
+      "Retry": [
+        { "ErrorEquals": ["RetryableModelError"], "IntervalSeconds": 15, "MaxAttempts": 5, "BackoffRate": 2, "MaxDelaySeconds": 120, "JitterStrategy": "FULL" },
+        { "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2, "JitterStrategy": "FULL" }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "MarkFailed" }],
+      "Next": "SaveResult"
+    },
+    "SaveResult": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${FinalizeFunctionArn}",
+        "Payload": {
+          "analysis_id.$": "$.analysis_id",
+          "bucket.$": "$.bucket",
+          "key.$": "$.key",
+          "cache_key.$": "$.cache_key",
+          "started.$": "$.started",
+          "resume_truncated.$": "$.resume_truncated",
+          "req_out.$": "$.req_out",
+          "assess_out": { "usage.$": "$.assess_out.usage" },
+          "score_out.$": "$.score_out",
+          "suggest_out.$": "$.suggest_out"
+        }
+      },
+      "ResultPath": null,
+      "Retry": [
+        { "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"],
+          "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2, "JitterStrategy": "FULL" }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "MarkFailed" }],
+      "Next": "Complete"
+    },
+    "Complete": { "Type": "Succeed" },
+    "MarkFailed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": { "FunctionName": "${FailFunctionArn}", "Payload.$": "$" },
+      "ResultSelector": { "user_problem.$": "$.Payload.user_problem" },
+      "ResultPath": "$.fail_out",
+      "Retry": [{ "ErrorEquals": ["States.ALL"], "IntervalSeconds": 2, "MaxAttempts": 3, "BackoffRate": 2 }],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.fail_error", "Next": "Failed" }],
+      "Next": "UserOrSystemProblem"
+    },
+    "UserOrSystemProblem": {
+      "Type": "Choice",
+      "Choices": [{ "Variable": "$.fail_out.user_problem", "BooleanEquals": true, "Next": "InputRejected" }],
+      "Default": "Failed"
+    },
+    "InputRejected": { "Type": "Succeed", "Comment": "Bad PDF / unusable posting: reported to the user, not an operational failure" },
+    "Failed": { "Type": "Fail", "Error": "AnalysisFailed", "Cause": "See MarkFailed output and Lambda logs" }
+  }
+}

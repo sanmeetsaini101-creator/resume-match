@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Resume match</title>
+  <meta name="description" content="Compare your resume with a job posting and see which requirements your resume shows evidence for.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="page">
+    <header class="intro">
+      <h1>Resume match</h1>
+      <p>Paste a job posting and upload your resume. You'll see which requirements your resume shows
+        evidence for, what's missing, and how to tailor it, for any field.</p>
+    </header>
+
+    <form id="form" class="inputs" novalidate>
+      <div class="field field-job">
+        <label for="job">Job posting</label>
+        <textarea id="job" name="job" rows="14" required minlength="100" maxlength="20000"
+          placeholder="Paste the full posting, including the qualifications section"></textarea>
+        <p class="hint" id="job-count">0 / 20,000 characters</p>
+      </div>
+
+      <div class="field field-resume">
+        <label for="resume">Resume (PDF)</label>
+        <label class="drop" for="resume" id="drop">
+          <span class="drop-title" id="drop-title">Choose a PDF or drop it here</span>
+          <span class="hint">Up to 5 MB and 6 pages. Exported PDFs work best; scanned images can't be read.</span>
+        </label>
+        <input id="resume" name="resume" type="file" accept="application/pdf,.pdf" required class="visually-hidden">
+
+        <p class="privacy">Your resume is deleted as soon as the analysis finishes. Results expire after 7 days.
+          Only upload your own resume.</p>
+        <button type="submit" id="submit">Compare resume to job</button>
+        <p class="form-error" id="form-error" role="alert" hidden></p>
+      </div>
+    </form>
+
+    <section id="status" class="status" aria-live="polite" hidden>
+      <p id="status-text"></p>
+    </section>
+
+    <section id="results" class="results" hidden>
+      <div class="verdict">
+        <p class="score"><span id="score-value"></span><span class="score-out">/100</span></p>
+        <div>
+          <h2 id="band"></h2>
+          <p id="job-title" class="job-title"></p>
+          <p id="dealbreaker" class="dealbreaker" hidden></p>
+          <p id="summary" class="summary"></p>
+        </div>
+      </div>
+
+      <ul id="categories" class="categories" aria-label="Score by category"></ul>
+
+      <h2 class="section-title">Requirements</h2>
+      <p class="legend">
+        <span class="mark mark-met" aria-hidden="true"></span>Shown in your resume
+        <span class="mark mark-partially_met" aria-hidden="true"></span>Partly shown
+        <span class="mark mark-not_met" aria-hidden="true"></span>Not found
+      </p>
+      <ol id="requirements" class="requirements"></ol>
+
+      <h2 class="section-title">How to tailor your resume</h2>
+      <ul id="suggestions" class="suggestions"></ul>
+
+      <p class="method">The score is calculated from the requirements above: required items count three times as
+        much as preferred ones, and a missing mandatory item (such as a licence) caps the score at 40. Every
+        highlighted quote was checked against the text of your resume.</p>
+      <button type="button" id="again" class="secondary">Compare another resume</button>
+    </section>
+  </main>
+</body>
+</html>

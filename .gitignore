@@ -1,0 +1,13 @@
+__pycache__/
+.pytest_cache/
+.aws-sam/
+samconfig.toml
+eval-results.json
+result.json
+samples/resumes/
+samples/jobs/
+web/config.json
+.venv/
+eval-results*.json
+result*.json
+.DS_Store
