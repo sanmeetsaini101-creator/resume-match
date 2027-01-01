@@ -23,13 +23,6 @@ Parameters:
     Type: Number
     Default: 5
     MinValue: 1
-  LocalDevOrigin:
-    Type: String
-    Default: ""
-    Description: Optional extra CORS origin for local front-end development, e.g. http://localhost:8000
-
-Conditions:
-  HasLocalDevOrigin: !Not [!Equals [!Ref LocalDevOrigin, ""]]
 
 Globals:
   Function:
@@ -77,10 +70,7 @@ Resources:
       CorsConfiguration:
         CorsRules:
           - AllowedMethods: [POST]
-            AllowedOrigins: !If
-              - HasLocalDevOrigin
-              - [!Sub "https://${SiteDistribution.DomainName}", !Ref LocalDevOrigin]
-              - [!Sub "https://${SiteDistribution.DomainName}"]
+            AllowedOrigins: [!Sub "https://${SiteDistribution.DomainName}"]
             AllowedHeaders: ["*"]
             MaxAge: 600
 
@@ -182,11 +172,10 @@ Resources:
       DefaultRouteSettings: { ThrottlingBurstLimit: 40, ThrottlingRateLimit: 20 }
       RouteSettings:
         "POST /analyses": { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 2 }
+      # No !If here: SAM mistranslates a conditional inside HttpApi CorsConfiguration and the deployed API
+      # ends up with no CORS at all (found in production; guarded by tests/test_template_translation.py).
       CorsConfiguration:
-        AllowOrigins: !If
-          - HasLocalDevOrigin
-          - [!Sub "https://${SiteDistribution.DomainName}", !Ref LocalDevOrigin]
-          - [!Sub "https://${SiteDistribution.DomainName}"]
+        AllowOrigins: [!Sub "https://${SiteDistribution.DomainName}"]
         AllowMethods: [GET, POST]
         AllowHeaders: [content-type]
         MaxAge: 600

@@ -91,7 +91,7 @@ sam delete --stack-name resume-match
 
 The uploads bucket is normally already empty, because resumes are deleted after each analysis. If `sam delete` reports it isn't, empty it the same way from the S3 console.
 
-Template parameters: `InferenceProfileId` / `FoundationModelId` (model), `DailyAnalysisLimit` (default 50), `PerIpDailyLimit` (default 5), `LocalDevOrigin` (allow e.g. `http://localhost:8000` for front-end work).
+Template parameters: `InferenceProfileId` / `FoundationModelId` (model), `DailyAnalysisLimit` (default 50), `PerIpDailyLimit` (default 5).
 
 ## Tests
 
