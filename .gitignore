@@ -11,3 +11,4 @@ web/config.json
 eval-results*.json
 result*.json
 .DS_Store
+LINKEDIN.md
