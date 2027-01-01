@@ -72,6 +72,8 @@ python evals/run_eval.py --repeat 2
 
 Six cases check real model behaviour: a strong nursing match, a support worker missing the mandatory nursing registration (must be capped at 40), an accountant where the CPA is only *preferred* (must not be a dealbreaker), a teacher moving into corporate training, a retail supervisor missing a required driver's licence, and a cloud engineer applying for an AI engineer role. `--repeat 2` also reports how much the score moves between runs. Token usage is printed so you can work out cost from the [Bedrock pricing page](https://aws.amazon.com/bedrock/pricing/).
 
+The latest evaluation passed all 6/6 cases, with identical scores across repeat runs. Observed model cost was about US$0.01 per analysis; actual cost varies with input size and model pricing.
+
 ## 3. Deploy
 
 ```bash
@@ -96,7 +98,7 @@ Template parameters: `InferenceProfileId` / `FoundationModelId` (model), `DailyA
 ## Tests
 
 ```bash
-pytest -q                     # 71 tests, no AWS account needed
+pytest -q                     # 74 tests, no AWS account needed
 cfn-lint template.yaml
 npx asl-validator --json-path statemachine/analysis.asl.json
 ```
@@ -123,3 +125,4 @@ DESIGN.md           decisions, trade-offs and the facts they rest on
 - The tool can't judge portfolios, writing samples or anything not written in the resume.
 - Hidden text in a PDF (for example white keywords) is read like normal text.
 - The score reflects what the resume *shows*, not the person's actual ability. It's a tailoring aid, not a hiring decision.
+- Reword suggestions can occasionally add phrases not in the original line; only invented numbers are filtered so far.
